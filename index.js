@@ -24,23 +24,22 @@ client.once(Events.ClientReady, c => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-    // --- 1. LÓGICA DO SEU BOT DE SIMULADOR (Embeds) ---
+    // --- 1. TRAVA ANTI-LOOP ---
+    // Impede o bot de logar a si mesmo ou outros bots (exceto o simulador)
+    if (message.author.id === client.user.id) return;
+
+    // --- 2. LÓGICA DO SIMULADOR (Bot Alvo) ---
     if (message.author.id === BOT_ALVO_ID && message.channel.id === CANAL_ORIGEM_ID) {
-        const embed = message.embeds[0]; // Pega o primeiro embed da msg
+        const embed = message.embeds[0];
         if (embed) {
             const canalLogSimu = client.channels.cache.get(CANAL_LOG_SIMU_ID);
             if (canalLogSimu) {
-                // Pega quem usou o Slash Command (sua criação)
                 const quemUsou = message.interaction?.user.username || "Sistema";
-                
-                // Extração dos dados do Embed
                 const titulo = embed.title || "";
                 const desc = embed.description || "";
-                const campos = embed.fields || [];
 
                 const tipo = titulo.includes("1V1") ? "1v1" : "2v2";
                 
-                // Regex para pegar os valores exatos das linhas
                 const versaoMatch = desc.match(/VERSÃO:\s*(.*)/i);
                 const mapaMatch = desc.match(/MAPA:\s*(.*)/i);
                 const vagasMatch = desc.match(/Vagas:\s*(.*)/i);
@@ -49,53 +48,58 @@ client.on(Events.MessageCreate, async (message) => {
                 const mapa = mapaMatch ? mapaMatch[1].trim() : "N/A";
                 const vagas = vagasMatch ? vagasMatch[1].trim() : "0/4";
 
-                // Envia no formato: [DATA] NOME [TIPO] [VERSÃO] [MAPA] [VAGAS]
-                canalLogSimu.send(`[${getTime()}] ${quemUsou} [${tipo}] [${versao}] [${mapa}] [${vagas}]`);
+                // Await evita que mensagens rápidas "atropelem" o bot
+                await canalLogSimu.send(`[${getTime()}] ${quemUsou} [${tipo}] [${versao}] [${mapa}] [${vagas}]`);
             }
         }
+        return; 
     }
 
-    // --- 2. LÓGICA DE AUDITORIA GERAL (Remover @ de pings) ---
-    // Monitora qualquer canal que NÃO seja o de log específico
-    if (!message.author.bot && message.channel.id !== CANAL_LOG_SIMU_ID) {
+    // --- 3. LÓGICA DE AUDITORIA GERAL (Membros Normais) ---
+    // Loga QUALQUER mensagem de membros comuns em canais que não sejam de log
+    if (!message.author.bot && message.channel.id !== CANAL_LOG_SIMU_ID && message.channel.id !== CANAL_AUDITORIA_GERAL_ID) {
         const canalAuditoria = client.channels.cache.get(CANAL_AUDITORIA_GERAL_ID);
-        
-        // Se a mensagem contiver menções de usuários
-        if (message.mentions.users.size > 0 && canalAuditoria) {
-            let textoLimpo = message.content;
-            
-            // Troca <@ID> pelo username puro de cada mencionado
-            message.mentions.users.forEach(u => {
-                const regex = new RegExp(`<@!?${u.id}>`, 'g');
-                textoLimpo = textoLimpo.replace(regex, u.username);
-            });
+        if (canalAuditoria) {
+            let conteudo = message.content || (message.attachments.size > 0 ? "Mídia/Arquivo" : "");
 
-            canalAuditoria.send(`[${getTime()}] ${message.author.username} [${textoLimpo}]`);
+            // Limpa menções reais para texto puro (evita pings azuis no log)
+            if (message.mentions.users.size > 0) {
+                message.mentions.users.forEach(u => {
+                    const regex = new RegExp(`<@!?${u.id}>`, 'g');
+                    conteudo = conteudo.replace(regex, u.username);
+                });
+            }
+
+            // Agora ele loga TUDO, mesmo sem @, e espera o envio terminar (await)
+            await canalAuditoria.send(`[${getTime()}] ${message.author.username} [${conteudo || 'Mensagem Vazia'}]`);
         }
     }
 });
 
-// --- 3. LOGS DE EXCLUSÃO E REAÇÃO (Com limpeza de @) ---
+// --- 4. LOGS DE EXCLUSÃO ---
 client.on(Events.MessageDelete, async (message) => {
     if (message.partial) return;
+    if (message.author?.bot) return;
+
     const canalAuditoria = client.channels.cache.get(CANAL_AUDITORIA_GERAL_ID);
     if (canalAuditoria) {
-        canalAuditoria.send(`[${getTime()}] ${message.author.username} EXCLUIU: [${message.content || 'Mídia'}]`);
+        await canalAuditoria.send(`[${getTime()}] ${message.author.username} EXCLUIU: [${message.content || 'Mídia'}]`);
     }
 });
 
+// --- 5. LOGS DE REAÇÃO ---
 client.on(Events.MessageReactionAdd, async (reaction, user) => {
     if (user.bot) return;
     if (reaction.partial) await reaction.fetch().catch(() => null);
     
     const canalAuditoria = client.channels.cache.get(CANAL_AUDITORIA_GERAL_ID);
     if (canalAuditoria) {
-        const msgOriginal = reaction.message.content || "Link/Imagem";
-        canalAuditoria.send(`[${getTime()}] ${user.username} REAGIU COM [${reaction.emoji.name}] Á [${msgOriginal}]`);
+        // Pega um pedaço da mensagem original para contexto
+        const msgOriginal = reaction.message.content ? reaction.message.content.substring(0, 20) + "..." : "Link/Imagem";
+        await canalAuditoria.send(`[${getTime()}] ${user.username} REAGIU COM [${reaction.emoji.name}] Á [${msgOriginal}]`);
     }
 });
 
-// Tratamento de erro global para o bot não cair na Railway
-process.on('unhandledRejection', error => console.error('Erro não tratado:', error));
+process.on('unhandledRejection', error => console.error('Erro detectado:', error));
 
 client.login(process.env.DISCORD_TOKEN);
